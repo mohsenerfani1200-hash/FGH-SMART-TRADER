@@ -1,0 +1,44 @@
+name: Build FGH SMART TRADER APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Extract Android project
+        run: |
+          ZIP_FILE="$(find . -maxdepth 1 -name 'FGH_SMART_TRADER_ANDROID_PHONE_BUILD*.zip' -print -quit)"
+          test -n "$ZIP_FILE"
+          unzip -q "$ZIP_FILE" -d extracted
+          test -d extracted/FGH_Android
+
+      - name: Build APK
+        run: gradle -p extracted/FGH_Android --no-daemon assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: FGH-SMART-TRADER-APK
+          path: extracted/FGH_Android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
