@@ -101,12 +101,135 @@ jobs:
           p.write_text(s)
           PY
 
+
+      - name: Add persistent signal history and paper outcomes (V6)
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          base = Path("extracted/FGH_Android/app/src/main/java/com/fgh/smarttrader")
+          sp = base / "MarketMonitorService.kt"
+          s = sp.read_text()
+          s = s.replace("import org.json.JSONObject", "import org.json.JSONObject\\nimport org.json.JSONArray")
+          old = '        prefs.edit().putString("lastSignal", detail).putInt("signals", signals).apply()'
+          new = '''        recordSignal(m, px, stop, tp1, tp2)
+                  prefs.edit().putString("lastSignal", detail).putInt("signals", signals).apply()'''
+          if old not in s: raise SystemExit("signal storage anchor missing")
+          s = s.replace(old, new, 1)
+          anchor = "    private fun evaluate(j: JSONObject, res: String): Eval {"
+          methods = """    private fun recordSignal(m: Market, entry: Double, stop: Double, tp1: Double, tp2: Double) {
+                  val history = JSONArray(prefs.getString("signalHistory", "[]"))
+                  val item = JSONObject().apply {
+                      put("label", m.label); put("symbol", m.symbol); put("quote", m.quote)
+                      put("entry", entry); put("stop", stop); put("tp1", tp1); put("tp2", tp2)
+                      put("timestamp", System.currentTimeMillis()); put("status", "OPEN")
+                  }
+                  history.put(item)
+                  while (history.length() > 100) history.remove(0)
+                  prefs.edit().putString("signalHistory", history.toString()).apply()
+              }
+
+              private fun updateSignalOutcomes() {
+                  val history = JSONArray(prefs.getString("signalHistory", "[]"))
+                  var changed = false
+                  var checked = 0
+                  for (i in history.length() - 1 downTo 0) {
+                      val item = history.optJSONObject(i) ?: continue
+                      val oldStatus = item.optString("status", "OPEN")
+                      if (oldStatus != "OPEN" && oldStatus != "TP1") continue
+                      if (checked >= 12) break
+                      checked++
+                      try {
+                          val symbol = item.optString("symbol")
+                          val root = getJson("/candles?symbol=$symbol&resolution=1")
+                          val d = root.optJSONObject("data") ?: root
+                          val closes = arr(d, "c", "close")
+                          if (closes.isEmpty()) continue
+                          val highs = arr(d, "h", "high")
+                          val lows = arr(d, "l", "low")
+                          val high = highs.lastOrNull() ?: closes.last()
+                          val low = lows.lastOrNull() ?: closes.last()
+                          val stop = item.optDouble("stop")
+                          val tp1 = item.optDouble("tp1")
+                          val tp2 = item.optDouble("tp2")
+                          val next = if (oldStatus == "OPEN") {
+                              when {
+                                  low <= stop -> "STOP"
+                                  high >= tp2 -> "TP2"
+                                  high >= tp1 -> "TP1"
+                                  else -> "OPEN"
+                              }
+                          } else {
+                              when {
+                                  low <= stop -> "TP1_SL"
+                                  high >= tp2 -> "TP2"
+                                  else -> "TP1"
+                              }
+                          }
+                          if (next != oldStatus) {
+                              item.put("status", next)
+                              item.put("lastPrice", closes.last())
+                              item.put("updatedAt", System.currentTimeMillis())
+                              changed = true
+                          }
+                      } catch (e: Exception) {
+                          Log.w("FGH", "outcome check failed: ${e.message}")
+                      }
+                  }
+                  if (changed) prefs.edit().putString("signalHistory", history.toString()).apply()
+              }
+
+          """
+          if anchor not in s: raise SystemExit("evaluate anchor missing")
+          s = s.replace(anchor, methods + anchor, 1)
+          cycle_anchor = '        cursor = (cursor + batch) % markets.size'
+          if cycle_anchor not in s: raise SystemExit("cycle anchor missing")
+          s = s.replace(cycle_anchor, cycle_anchor + '\\n        try { updateSignalOutcomes() } catch (e: Exception) { Log.w("FGH", "outcome update", e) }', 1)
+          sp.write_text(s)
+
+          mp = base / "MainActivity.kt"
+          m = mp.read_text()
+          m = m.replace("import android.widget.TextView", "import android.widget.TextView\\nimport org.json.JSONArray")
+          m = m.replace("    private lateinit var lastSignal: TextView", "    private lateinit var lastSignal: TextView\\n    private lateinit var history: TextView")
+          old_ui = '        lastSignal = heading("آخرین سیگنال: هنوز سیگنالی ثبت نشده است", 15f, 0xFFFFD180.toInt()); root.addView(lastSignal)'
+          new_ui = old_ui + '\\n        root.addView(heading("سوابق سیگنال‌ها و نتیجه معاملات آزمایشی", 19f, 0xFF80CBC4.toInt()))\\n        history = heading("هنوز سیگنالی ثبت نشده است", 14f, 0xFFE0E0E0.toInt()).apply { gravity = Gravity.RIGHT; textDirection = View.TEXT_DIRECTION_RTL }\\n        root.addView(history)'
+          if old_ui not in m: raise SystemExit("activity UI anchor missing")
+          m = m.replace(old_ui, new_ui, 1)
+          old_refresh = '        lastSignal.text = "آخرین سیگنال: ${p.getString("lastSignal", "هنوز سیگنالی ثبت نشده است")}"'
+          new_refresh = old_refresh + '''
+                  val items = JSONArray(p.getString("signalHistory", "[]"))
+                  val lines = mutableListOf<String>()
+                  for (i in items.length() - 1 downTo maxOf(0, items.length() - 30)) {
+                      val o = items.optJSONObject(i) ?: continue
+                      val state = when (o.optString("status", "OPEN")) {
+                          "OPEN" -> "باز"
+                          "TP1" -> "هدف اول"
+                          "TP2" -> "هدف دوم · تکمیل"
+                          "STOP" -> "حد ضرر"
+                          "TP1_SL" -> "هدف اول سپس حد ضرر"
+                          else -> o.optString("status")
+                      }
+                      fun num(key: String) = String.format(Locale.US, "%.8f", o.optDouble(key)).trimEnd('0').trimEnd('.')
+                      lines.add("${o.optString("label")}  |  $state\\nورود: ${num("entry")}   حدضرر: ${num("stop")}\\nهدف۱: ${num("tp1")}   هدف۲: ${num("tp2")}")
+                  }
+                  history.text = if (lines.isEmpty()) "هنوز سیگنالی ثبت نشده است" else lines.joinToString("\\n\\n────────────\\n\\n")'''
+          if old_refresh not in m: raise SystemExit("activity refresh anchor missing")
+          m = m.replace(old_refresh, new_refresh, 1)
+          mp.write_text(m)
+          print("V6 persistent signal history and outcome tracking patched")
+          PY
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("extracted/FGH_Android/app/build.gradle.kts")
+          s=p.read_text().replace("versionCode = 3", "versionCode = 4").replace('versionName = "3.0"', 'versionName = "4.0"')
+          p.write_text(s)
+          PY
+
       - name: Build APK
         run: gradle -p extracted/FGH_Android --no-daemon assembleDebug
 
-      - name: Upload V5 APK
+      - name: Upload V6 APK
         uses: actions/upload-artifact@v4
         with:
-          name: FGH-SMART-TRADER-V5-APK
+          name: FGH-SMART-TRADER-V6-APK
           path: extracted/FGH_Android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
