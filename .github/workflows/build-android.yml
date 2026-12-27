@@ -49,19 +49,9 @@ jobs:
           rep("scheduler.scheduleWithFixedDelay({ safeCycle() }, 0, 30, TimeUnit.SECONDS)",
               "scheduler.scheduleWithFixedDelay({ safeCycle() }, 0, 15, TimeUnit.SECONDS)")
           rep("val batch = minOf(2, markets.size)", "val batch = minOf(3, markets.size)")
-          rep("""    private fun analyze(m: Market): Boolean {
-                  val values = resolutions.map { res ->
-                      try { evaluate(getJson("/candles?symbol=${m.symbol}&resolution=$res"), res) }
-                      catch (e: Exception) { Log.w("FGH", "${m.label} $res: ${e.message}"); Eval(false) }
-                  }
-                  val required = core.all { values[it].ok }
-                  if (!required) return false
-                  val c = core.map { values[it] }
-                  val bullish = c.count { it.bull }; val bearish = c.count { it.bear }
-                  val trend = bullish >= 4 && bearish == 0
-                  val momentum = c[0].rsi in 50.0..72.0 && c[1].rsi in 50.0..72.0
-                  val volume = c[0].volumeOk || c[1].volumeOk
-          """, """    private fun analyze(m: Market): Boolean {
+          start = s.index("    private fun analyze(m: Market): Boolean {")
+          end = s.index("    private fun evaluate(", start)
+          replacement = """    private fun analyze(m: Market): Boolean {
                   // Bounded parallel fetch: one slow timeframe no longer blocks all the others.
                   val tasks = resolutions.map { res -> Callable {
                       try { evaluate(getJson("/candles?symbol=${m.symbol}&resolution=$res"), res) }
@@ -77,10 +67,8 @@ jobs:
                   val trend = bullish >= 3 && bearish <= 1
                   val momentum = c[0].rsi in 48.0..74.0 && c[1].rsi in 48.0..74.0
                   val volume = c[0].volumeOk || c[1].volumeOk
-          """)
-          rep("v.last() >= avg * .8", "v.last() >= avg * .65")
-          rep("scheduler.shutdownNow(); marketPool.shutdownNow(); wakeLock?.let",
-              "scheduler.shutdownNow(); marketPool.shutdownNow(); candlePool.shutdownNow(); wakeLock?.let")
+          """
+          s = s[:start] + replacement + s[end:]
           p.write_text(s)
           print("V5 source patch applied")
           PY
