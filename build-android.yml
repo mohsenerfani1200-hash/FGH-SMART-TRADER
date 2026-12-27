@@ -1,0 +1,252 @@
+name: Build FGH SMART TRADER APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Extract V5 Android project
+        run: |
+          ZIP_FILE="FGH_SMART_TRADER_ANDROID_PHONE_BUILD_V4.zip"
+          test -f "$ZIP_FILE"
+          unzip -q "$ZIP_FILE" -d extracted
+          test -d extracted/FGH_Android
+
+      - name: Inspect Android screen source
+        run: |
+          echo '--- MAIN ACTIVITY SOURCE ---'
+          sed -n '1,260p' extracted/FGH_Android/app/src/main/java/com/fgh/smarttrader/MainActivity.kt
+          echo '--- SERVICE SIGNAL STORAGE ---'
+          cat extracted/FGH_Android/app/src/main/java/com/fgh/smarttrader/MarketMonitorService.kt
+
+      - name: Apply V5 scan and signal fixes
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("extracted/FGH_Android/app/src/main/java/com/fgh/smarttrader/MarketMonitorService.kt")
+          s = p.read_text()
+          def rep(old, new):
+              global s
+              if old not in s:
+                  raise SystemExit("Patch anchor not found: " + old[:90])
+              s = s.replace(old, new, 1)
+          rep("private val marketPool = Executors.newFixedThreadPool(2)",
+              "private val marketPool = Executors.newFixedThreadPool(3)\n    private val candlePool = Executors.newFixedThreadPool(8)")
+          rep("scheduler.scheduleWithFixedDelay({ safeCycle() }, 0, 30, TimeUnit.SECONDS)",
+              "scheduler.scheduleWithFixedDelay({ safeCycle() }, 0, 15, TimeUnit.SECONDS)")
+          rep("val batch = minOf(2, markets.size)", "val batch = minOf(3, markets.size)")
+          start = s.index("    private fun analyze(m: Market): Boolean {")
+          end = s.index("    private fun evaluate(", start)
+          replacement = """    private fun analyze(m: Market): Boolean {
+                  // Fetch all configured resolutions concurrently with a bounded pool.
+                  val tasks = resolutions.map { res -> Callable {
+                      try { evaluate(getJson("/candles?symbol=${m.symbol}&resolution=$res"), res) }
+                      catch (e: Exception) { Log.w("FGH", "${m.label} $res: ${e.message}"); Eval(false) }
+                  } }
+                  val futures = candlePool.invokeAll(tasks, 22, TimeUnit.SECONDS)
+                  val values = futures.map { f -> try { f.get() } catch (_: Exception) { Eval(false) } }
+                  val required = core.all { values[it].ok }
+                  if (!required) return false
+                  val c = core.map { values[it] }
+                  val bullish = c.count { it.bull }; val bearish = c.count { it.bear }
+                  // Less restrictive alignment while retaining momentum and volume checks.
+                  val trend = bullish >= 3 && bearish <= 1
+                  val momentum = c[0].rsi in 48.0..74.0 && c[1].rsi in 48.0..74.0
+                  val volume = c[0].volumeOk || c[1].volumeOk
+                  if (!(trend && momentum && volume)) return true
+                  val px = values[1].last.takeIf { it > 0 } ?: m.price
+                  val atr = values[2].atr.takeIf { it > 0 } ?: values[1].atr
+                  val stop = px - 1.5 * atr
+                  if (px <= 0 || stop <= 0) return true
+                  val now = System.currentTimeMillis(); val last = alerted[m.key] ?: 0L
+                  if (now - last < 30 * 60 * 1000L) return true
+                  alerted[m.key] = now; signals++
+                  val tp1 = px + 1.5 * (px - stop); val tp2 = px + 2.5 * (px - stop)
+                  val detail = "${m.label} | ورود $px | حدضرر $stop | هدف۲ $tp2"
+                  prefs.edit().putString("lastSignal", detail).putInt("signals", signals).apply()
+                  signalNotification(m, px, stop, tp1, tp2)
+                  return true
+              }
+
+          """
+          s = s[:start] + replacement + s[end:]
+          p.write_text(s)
+          print("V5 source patch applied")
+          PY
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("extracted/FGH_Android/app/build.gradle.kts")
+          s=p.read_text().replace("versionCode = 2", "versionCode = 3").replace('versionName = "2.0"', 'versionName = "3.0"')
+          p.write_text(s)
+          PY
+
+
+      - name: Add persistent signal history and paper outcomes (V6)
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          base = Path("extracted/FGH_Android/app/src/main/java/com/fgh/smarttrader")
+          sp = base / "MarketMonitorService.kt"
+          s = sp.read_text()
+          s = s.replace("import org.json.JSONObject", "import org.json.JSONObject\nimport org.json.JSONArray")
+          old = '        prefs.edit().putString("lastSignal", detail).putInt("signals", signals).apply()'
+          new = '''        recordSignal(m, px, stop, tp1, tp2)
+                  prefs.edit().putString("lastSignal", detail).putInt("signals", signals).apply()'''
+          if old not in s: raise SystemExit("signal storage anchor missing")
+          s = s.replace(old, new, 1)
+          anchor = "    private fun evaluate(j: JSONObject, res: String): Eval {"
+          methods = """    private fun recordSignal(m: Market, entry: Double, stop: Double, tp1: Double, tp2: Double) {
+                  val history = JSONArray(prefs.getString("signalHistory", "[]"))
+                  val item = JSONObject().apply {
+                      put("label", m.label); put("symbol", m.symbol); put("quote", m.quote)
+                      put("entry", entry); put("stop", stop); put("tp1", tp1); put("tp2", tp2)
+                      put("timestamp", System.currentTimeMillis()); put("status", "OPEN")
+                  }
+                  history.put(item)
+                  while (history.length() > 100) history.remove(0)
+                  prefs.edit().putString("signalHistory", history.toString()).apply()
+              }
+
+              private fun updateSignalOutcomes() {
+                  val history = JSONArray(prefs.getString("signalHistory", "[]"))
+                  var changed = false
+                  var checked = 0
+                  for (i in history.length() - 1 downTo 0) {
+                      val item = history.optJSONObject(i) ?: continue
+                      val oldStatus = item.optString("status", "OPEN")
+                      if (oldStatus != "OPEN" && oldStatus != "TP1") continue
+                      if (checked >= 12) break
+                      checked++
+                      try {
+                          val symbol = item.optString("symbol")
+                          val root = getJson("/candles?symbol=$symbol&resolution=1")
+                          val d = root.optJSONObject("data") ?: root
+                          val closes = arr(d, "c", "close")
+                          if (closes.isEmpty()) continue
+                          val highs = arr(d, "h", "high")
+                          val lows = arr(d, "l", "low")
+                          val high = highs.lastOrNull() ?: closes.last()
+                          val low = lows.lastOrNull() ?: closes.last()
+                          val stop = item.optDouble("stop")
+                          val tp1 = item.optDouble("tp1")
+                          val tp2 = item.optDouble("tp2")
+                          val next = if (oldStatus == "OPEN") {
+                              when {
+                                  low <= stop -> "STOP"
+                                  high >= tp2 -> "TP2"
+                                  high >= tp1 -> "TP1"
+                                  else -> "OPEN"
+                              }
+                          } else {
+                              when {
+                                  low <= stop -> "TP1_SL"
+                                  high >= tp2 -> "TP2"
+                                  else -> "TP1"
+                              }
+                          }
+                          if (next != oldStatus) {
+                              item.put("status", next)
+                              item.put("lastPrice", closes.last())
+                              item.put("updatedAt", System.currentTimeMillis())
+                              changed = true
+                          }
+                      } catch (e: Exception) {
+                          Log.w("FGH", "outcome check failed: ${e.message}")
+                      }
+                  }
+                  if (changed) prefs.edit().putString("signalHistory", history.toString()).apply()
+              }
+
+          """
+          if anchor not in s: raise SystemExit("evaluate anchor missing")
+          s = s.replace(anchor, methods + anchor, 1)
+          cycle_anchor = '        cursor = (cursor + batch) % markets.size'
+          if cycle_anchor not in s: raise SystemExit("cycle anchor missing")
+          s = s.replace(cycle_anchor, cycle_anchor + '\n        try { updateSignalOutcomes() } catch (e: Exception) { Log.w("FGH", "outcome update", e) }', 1)
+          sp.write_text(s)
+
+          mp = base / "MainActivity.kt"
+          m = mp.read_text()
+          m = m.replace("import android.widget.TextView", "import android.widget.TextView\nimport org.json.JSONArray")
+          m = m.replace("    private lateinit var lastSignal: TextView", "    private lateinit var lastSignal: TextView\n    private lateinit var history: TextView")
+          old_ui = '        lastSignal = heading("آخرین سیگنال: هنوز سیگنالی ثبت نشده است", 15f, 0xFFFFD180.toInt()); root.addView(lastSignal)'
+          new_ui = old_ui + """\n        root.addView(heading("سوابق سیگنال‌ها و نتیجه معاملات آزمایشی", 19f, 0xFF80CBC4.toInt()))\n        history = heading("هنوز سیگنالی ثبت نشده است", 14f, 0xFFE0E0E0.toInt())\n        root.addView(history)"""
+          if old_ui not in m: raise SystemExit("activity UI anchor missing")
+          m = m.replace(old_ui, new_ui, 1)
+          old_refresh = '        lastSignal.text = "آخرین سیگنال: ${p.getString("lastSignal", "هنوز سیگنالی ثبت نشده است")}"'
+          new_refresh = old_refresh + '''
+                  val items = JSONArray(p.getString("signalHistory", "[]"))
+                  val lines = mutableListOf<String>()
+                  for (i in items.length() - 1 downTo maxOf(0, items.length() - 30)) {
+                      val o = items.optJSONObject(i) ?: continue
+                      val state = when (o.optString("status", "OPEN")) {
+                          "OPEN" -> "باز"
+                          "TP1" -> "هدف اول"
+                          "TP2" -> "هدف دوم · تکمیل"
+                          "STOP" -> "حد ضرر"
+                          "TP1_SL" -> "هدف اول سپس حد ضرر"
+                          else -> o.optString("status")
+                      }
+                      fun num(key: String) = String.format("%.8f", o.optDouble(key)).trimEnd('0').trimEnd('.')
+                      lines.add("${o.optString("label")}  |  $state\\nورود: ${num("entry")}   حدضرر: ${num("stop")}\\nهدف۱: ${num("tp1")}   هدف۲: ${num("tp2")}")
+                  }
+                  history.text = if (lines.isEmpty()) "هنوز سیگنالی ثبت نشده است" else lines.joinToString("\\n\\n────────────\\n\\n")'''
+          if old_refresh not in m: raise SystemExit("activity refresh anchor missing")
+          m = m.replace(old_refresh, new_refresh, 1)
+          mp.write_text(m)
+          print("V6 persistent signal history and outcome tracking patched")
+          PY
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("extracted/FGH_Android/app/build.gradle.kts")
+          s = p.read_text()
+          # Give V6 its own Android package so it can coexist with V5.
+          old_id = 'applicationId = "com.fgh.smarttrader.v2"'
+          new_id = 'applicationId = "com.fgh.smarttrader.v6"'
+          if old_id not in s:
+              raise SystemExit("Expected base applicationId was not found; refusing unsafe package rewrite")
+          s = s.replace(old_id, new_id, 1)
+          if 'versionCode = 3' not in s or 'versionName = "3.0"' not in s:
+              raise SystemExit("Expected V5 version markers were not found")
+          s = s.replace("versionCode = 3", "versionCode = 4", 1)
+          s = s.replace('versionName = "3.0"', 'versionName = "4.0"', 1)
+          p.write_text(s)
+          print("V6 package ID set to com.fgh.smarttrader.v6; version 4.0")
+          PY
+
+      - name: Verify independent V6 package
+        run: |
+          grep -n 'applicationId = "com.fgh.smarttrader.v6"' extracted/FGH_Android/app/build.gradle.kts
+          grep -n 'versionName = "4.0"' extracted/FGH_Android/app/build.gradle.kts
+          ! grep -q 'applicationId = "com.fgh.smarttrader.v2"' extracted/FGH_Android/app/build.gradle.kts
+
+      - name: Build APK
+        run: gradle -p extracted/FGH_Android --no-daemon assembleDebug
+
+      - name: Upload V6 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: FGH-SMART-TRADER-V6-INDEPENDENT-APK
+          path: extracted/FGH_Android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
