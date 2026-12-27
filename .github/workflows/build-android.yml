@@ -191,7 +191,7 @@ jobs:
           m = m.replace("import android.widget.TextView", "import android.widget.TextView\nimport org.json.JSONArray")
           m = m.replace("    private lateinit var lastSignal: TextView", "    private lateinit var lastSignal: TextView\n    private lateinit var history: TextView")
           old_ui = '        lastSignal = heading("آخرین سیگنال: هنوز سیگنالی ثبت نشده است", 15f, 0xFFFFD180.toInt()); root.addView(lastSignal)'
-          new_ui = old_ui + '\n        root.addView(heading("سوابق سیگنال‌ها و نتیجه معاملات آزمایشی", 19f, 0xFF80CBC4.toInt()))\\n        history = heading("هنوز سیگنالی ثبت نشده است", 14f, 0xFFE0E0E0.toInt()).apply { gravity = Gravity.RIGHT; textDirection = View.TEXT_DIRECTION_RTL }\\n        root.addView(history)'
+          new_ui = old_ui + """\n        root.addView(heading("سوابق سیگنال‌ها و نتیجه معاملات آزمایشی", 19f, 0xFF80CBC4.toInt()))\n        history = heading("هنوز سیگنالی ثبت نشده است", 14f, 0xFFE0E0E0.toInt())\n        root.addView(history)"""
           if old_ui not in m: raise SystemExit("activity UI anchor missing")
           m = m.replace(old_ui, new_ui, 1)
           old_refresh = '        lastSignal.text = "آخرین سیگنال: ${p.getString("lastSignal", "هنوز سیگنالی ثبت نشده است")}"'
@@ -208,7 +208,7 @@ jobs:
                           "TP1_SL" -> "هدف اول سپس حد ضرر"
                           else -> o.optString("status")
                       }
-                      fun num(key: String) = String.format(Locale.US, "%.8f", o.optDouble(key)).trimEnd('0').trimEnd('.')
+                      fun num(key: String) = String.format("%.8f", o.optDouble(key)).trimEnd('0').trimEnd('.')
                       lines.add("${o.optString("label")}  |  $state\\nورود: ${num("entry")}   حدضرر: ${num("stop")}\\nهدف۱: ${num("tp1")}   هدف۲: ${num("tp2")}")
                   }
                   history.text = if (lines.isEmpty()) "هنوز سیگنالی ثبت نشده است" else lines.joinToString("\\n\\n────────────\\n\\n")'''
