@@ -38,7 +38,7 @@ jobs:
           echo '--- MAIN ACTIVITY SOURCE ---'
           sed -n '1,260p' extracted/FGH_Android/app/src/main/java/com/fgh/smarttrader/MainActivity.kt
           echo '--- SERVICE SIGNAL STORAGE ---'
-          grep -n -E 'lastSignal|signals|SharedPreferences|signalNotification' extracted/FGH_Android/app/src/main/java/com/fgh/smarttrader/MarketMonitorService.kt | head -80
+          cat extracted/FGH_Android/app/src/main/java/com/fgh/smarttrader/MarketMonitorService.kt
 
       - name: Apply V5 scan and signal fixes
         run: |
