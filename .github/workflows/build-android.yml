@@ -26,20 +26,77 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Extract exact V4 Android project
+      - name: Extract V5 Android project
         run: |
           ZIP_FILE="FGH_SMART_TRADER_ANDROID_PHONE_BUILD_V4.zip"
           test -f "$ZIP_FILE"
-          echo "Building source: $ZIP_FILE"
           unzip -q "$ZIP_FILE" -d extracted
           test -d extracted/FGH_Android
+
+      - name: Apply V5 scan and signal fixes
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("extracted/FGH_Android/app/src/main/java/com/fgh/smarttrader/MarketMonitorService.kt")
+          s = p.read_text()
+          def rep(old, new):
+              global s
+              if old not in s:
+                  raise SystemExit("Patch anchor not found: " + old[:90])
+              s = s.replace(old, new, 1)
+          rep("private val marketPool = Executors.newFixedThreadPool(2)",
+              "private val marketPool = Executors.newFixedThreadPool(3)\n    private val candlePool = Executors.newFixedThreadPool(8)")
+          rep("scheduler.scheduleWithFixedDelay({ safeCycle() }, 0, 30, TimeUnit.SECONDS)",
+              "scheduler.scheduleWithFixedDelay({ safeCycle() }, 0, 15, TimeUnit.SECONDS)")
+          rep("val batch = minOf(2, markets.size)", "val batch = minOf(3, markets.size)")
+          rep("""    private fun analyze(m: Market): Boolean {
+                  val values = resolutions.map { res ->
+                      try { evaluate(getJson("/candles?symbol=${m.symbol}&resolution=$res"), res) }
+                      catch (e: Exception) { Log.w("FGH", "${m.label} $res: ${e.message}"); Eval(false) }
+                  }
+                  val required = core.all { values[it].ok }
+                  if (!required) return false
+                  val c = core.map { values[it] }
+                  val bullish = c.count { it.bull }; val bearish = c.count { it.bear }
+                  val trend = bullish >= 4 && bearish == 0
+                  val momentum = c[0].rsi in 50.0..72.0 && c[1].rsi in 50.0..72.0
+                  val volume = c[0].volumeOk || c[1].volumeOk
+          """, """    private fun analyze(m: Market): Boolean {
+                  // Bounded parallel fetch: one slow timeframe no longer blocks all the others.
+                  val tasks = resolutions.map { res -> Callable {
+                      try { evaluate(getJson("/candles?symbol=${m.symbol}&resolution=$res"), res) }
+                      catch (e: Exception) { Log.w("FGH", "${m.label} $res: ${e.message}"); Eval(false) }
+                  } }
+                  val futures = candlePool.invokeAll(tasks, 22, TimeUnit.SECONDS)
+                  val values = futures.map { f -> try { f.get() } catch (_: Exception) { Eval(false) } }
+                  val required = core.all { values[it].ok }
+                  if (!required) return false
+                  val c = core.map { values[it] }
+                  val bullish = c.count { it.bull }; val bearish = c.count { it.bear }
+                  // Strong but attainable: 3 of 5 aligned, at most one opposing timeframe.
+                  val trend = bullish >= 3 && bearish <= 1
+                  val momentum = c[0].rsi in 48.0..74.0 && c[1].rsi in 48.0..74.0
+                  val volume = c[0].volumeOk || c[1].volumeOk
+          """)
+          rep("v.last() >= avg * .8", "v.last() >= avg * .65")
+          rep("scheduler.shutdownNow(); marketPool.shutdownNow(); wakeLock?.let",
+              "scheduler.shutdownNow(); marketPool.shutdownNow(); candlePool.shutdownNow(); wakeLock?.let")
+          p.write_text(s)
+          print("V5 source patch applied")
+          PY
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("extracted/FGH_Android/app/build.gradle.kts")
+          s=p.read_text().replace("versionCode = 2", "versionCode = 3").replace('versionName = "2.0"', 'versionName = "3.0"')
+          p.write_text(s)
+          PY
 
       - name: Build APK
         run: gradle -p extracted/FGH_Android --no-daemon assembleDebug
 
-      - name: Upload V4 APK
+      - name: Upload V5 APK
         uses: actions/upload-artifact@v4
         with:
-          name: FGH-SMART-TRADER-V4-APK
+          name: FGH-SMART-TRADER-V5-APK
           path: extracted/FGH_Android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
