@@ -109,7 +109,7 @@ jobs:
           base = Path("extracted/FGH_Android/app/src/main/java/com/fgh/smarttrader")
           sp = base / "MarketMonitorService.kt"
           s = sp.read_text()
-          s = s.replace("import org.json.JSONObject", "import org.json.JSONObject\\nimport org.json.JSONArray")
+          s = s.replace("import org.json.JSONObject", "import org.json.JSONObject\nimport org.json.JSONArray")
           old = '        prefs.edit().putString("lastSignal", detail).putInt("signals", signals).apply()'
           new = '''        recordSignal(m, px, stop, tp1, tp2)
                   prefs.edit().putString("lastSignal", detail).putInt("signals", signals).apply()'''
@@ -183,15 +183,15 @@ jobs:
           s = s.replace(anchor, methods + anchor, 1)
           cycle_anchor = '        cursor = (cursor + batch) % markets.size'
           if cycle_anchor not in s: raise SystemExit("cycle anchor missing")
-          s = s.replace(cycle_anchor, cycle_anchor + '\\n        try { updateSignalOutcomes() } catch (e: Exception) { Log.w("FGH", "outcome update", e) }', 1)
+          s = s.replace(cycle_anchor, cycle_anchor + '\n        try { updateSignalOutcomes() } catch (e: Exception) { Log.w("FGH", "outcome update", e) }', 1)
           sp.write_text(s)
 
           mp = base / "MainActivity.kt"
           m = mp.read_text()
-          m = m.replace("import android.widget.TextView", "import android.widget.TextView\\nimport org.json.JSONArray")
-          m = m.replace("    private lateinit var lastSignal: TextView", "    private lateinit var lastSignal: TextView\\n    private lateinit var history: TextView")
+          m = m.replace("import android.widget.TextView", "import android.widget.TextView\nimport org.json.JSONArray")
+          m = m.replace("    private lateinit var lastSignal: TextView", "    private lateinit var lastSignal: TextView\n    private lateinit var history: TextView")
           old_ui = '        lastSignal = heading("آخرین سیگنال: هنوز سیگنالی ثبت نشده است", 15f, 0xFFFFD180.toInt()); root.addView(lastSignal)'
-          new_ui = old_ui + '\\n        root.addView(heading("سوابق سیگنال‌ها و نتیجه معاملات آزمایشی", 19f, 0xFF80CBC4.toInt()))\\n        history = heading("هنوز سیگنالی ثبت نشده است", 14f, 0xFFE0E0E0.toInt()).apply { gravity = Gravity.RIGHT; textDirection = View.TEXT_DIRECTION_RTL }\\n        root.addView(history)'
+          new_ui = old_ui + '\n        root.addView(heading("سوابق سیگنال‌ها و نتیجه معاملات آزمایشی", 19f, 0xFF80CBC4.toInt()))\\n        history = heading("هنوز سیگنالی ثبت نشده است", 14f, 0xFFE0E0E0.toInt()).apply { gravity = Gravity.RIGHT; textDirection = View.TEXT_DIRECTION_RTL }\\n        root.addView(history)'
           if old_ui not in m: raise SystemExit("activity UI anchor missing")
           m = m.replace(old_ui, new_ui, 1)
           old_refresh = '        lastSignal.text = "آخرین سیگنال: ${p.getString("lastSignal", "هنوز سیگنالی ثبت نشده است")}"'
