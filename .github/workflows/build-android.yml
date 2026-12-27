@@ -51,6 +51,7 @@ jobs:
           rep("val batch = minOf(2, markets.size)", "val batch = minOf(3, markets.size)")
           start = s.index("    private fun analyze(m: Market): Boolean {")
           end = s.index("    private fun evaluate(", start)
+          print("ORIGINAL_ANALYZE_BEGIN\\n" + s[start:end] + "\\nORIGINAL_ANALYZE_END")
           replacement = """    private fun analyze(m: Market): Boolean {
                   // Bounded parallel fetch: one slow timeframe no longer blocks all the others.
                   val tasks = resolutions.map { res -> Callable {
